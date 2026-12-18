@@ -45,34 +45,37 @@ entitlement](https://flutter.dev/to/macos-entitlements)
 
 The `VideoPlayerOptions.mixWithOthers` option can't be implemented in web, at least at the moment. If you use this option in web it will be silently ignored.
 
-## HLS buffering in the fork
+## Streaming with Shaka Player
 
-This fork exports `VideoPlayerWebHlsOptions` through `video_player.dart`:
+This fork exports `VideoPlayerWebStreamingOptions` through `video_player.dart`:
 
 ```dart
 final controller = VideoPlayerController.networkUrl(
   Uri.parse('https://example.com/master.m3u8'),
   videoPlayerOptions: VideoPlayerOptions(
-    webOptions: const VideoPlayerWebHlsOptions(
+    webOptions: const VideoPlayerWebStreamingOptions(
       maxForwardBufferDuration: Duration(seconds: 120),
       backBufferDuration: Duration(seconds: 30),
-      maxBufferSizeBytes: 60000000,
     ),
   ),
 );
 await controller.initialize();
-await controller.setWebOptions(const VideoPlayerWebHlsOptions(
+await controller.setWebOptions(const VideoPlayerWebStreamingOptions(
   maxForwardBufferDuration: Duration(seconds: 60),
   backBufferDuration: Duration(seconds: 15),
 ));
 ```
 
-The policy is applied before HLS loading begins. Live option changes keep the
-same source and buffer; normal hls.js loading/eviction applies the new policy.
-Durations are media time. Complete segments may cross a threshold, and the byte
-target is not a total memory limit. Omitting HLS options preserves hls.js defaults.
-Native Android/iOS playback, Safari's native HLS and progressive files ignore
-these web-specific settings.
+The web plugin loads Shaka Player 5.3.7 from the package assets on first use.
+The forward duration sets the buffering goal. The back duration controls retained
+media. Segment boundaries and browser memory limits affect the actual ranges.
+Use `mimeType` for endpoints without a file extension.
+
+The web implementation accepts `ShakaDrmConfiguration` on the options object.
+Each player retains its own session until disposal. To switch items in PiP,
+call `VideoPlayerPlugin.reserveVideo(id)`, await disposal of the old controller
+and pass `previousPlayerId: id` to the next one. Always call
+`VideoPlayerPlugin.releaseVideo(id)` in a finally block.
 
 ## Supported Formats
 
