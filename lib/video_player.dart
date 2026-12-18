@@ -10,9 +10,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player_avfoundation/video_player_avfoundation.dart';
-import 'package:video_player_web/hls_options.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart'
     as platform_interface;
+import 'package:video_player_web/streaming_options.dart';
 
 import 'src/closed_caption_file.dart';
 
@@ -27,8 +27,8 @@ export 'package:video_player_platform_interface/video_player_platform_interface.
         VideoViewType;
 
 export 'src/closed_caption_file.dart';
-export 'package:video_player_web/hls_options.dart'
-    show VideoPlayerWebHlsOptions;
+export 'package:video_player_web/streaming_options.dart'
+    show VideoPlayerWebStreamingOptions;
 
 /// Represents an audio track in a video with its metadata.
 @immutable
@@ -541,6 +541,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   Future<ClosedCaptionFile>? _closedCaptionFileFuture;
   ClosedCaptionFile? _closedCaptionFile;
   Timer? _timer;
+
   /// An earlier native seek may finish after a newer one has already completed.
   int _seekGeneration = 0;
   bool _isDisposed = false;
@@ -555,9 +556,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   static const int kUninitializedPlayerId = -1;
   int _playerId = kUninitializedPlayerId;
 
-  /// This is just exposed for testing. It shouldn't be used by anyone depending
-  /// on the plugin.
-  @visibleForTesting
+  /// Native or browser handle for platform integrations such as PiP.
   int get playerId => _playerId;
 
   /// Attempts to open the given [dataSource] and load metadata about the video.
@@ -610,16 +609,20 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
             viewType: viewType,
           );
 
-    if (videoPlayerOptions?.mixWithOthers != null) {
-      await _videoPlayerPlatform.setMixWithOthers(
-        videoPlayerOptions!.mixWithOthers,
-      );
-    }
+    try {
+      if (videoPlayerOptions?.mixWithOthers != null) {
+        await _videoPlayerPlatform.setMixWithOthers(
+          videoPlayerOptions!.mixWithOthers,
+        );
+      }
 
-    _playerId =
-        (await _videoPlayerPlatform.createWithOptions(creationOptions)) ??
-        kUninitializedPlayerId;
-    _creatingCompleter!.complete(null);
+      _playerId =
+          (await _videoPlayerPlatform.createWithOptions(creationOptions)) ??
+          kUninitializedPlayerId;
+    } finally {
+      // Failed platform creation must not strand dispose() waiting for an ID.
+      _creatingCompleter!.complete();
+    }
     final initializingCompleter = Completer<void>();
 
     // Apply the web-specific options
@@ -749,7 +752,9 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
         _isDisposed = true;
         _timer?.cancel();
         await _eventSubscription?.cancel();
-        await _videoPlayerPlatform.dispose(_playerId);
+        if (_playerId != kUninitializedPlayerId) {
+          await _videoPlayerPlatform.dispose(_playerId);
+        }
       }
       _lifeCycleObserver?.dispose();
     }
@@ -879,7 +884,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     platform_interface.VideoPlayerWebOptions options,
   ) async {
     if (_isDisposed) return;
-    if (options is VideoPlayerWebHlsOptions) options.validate();
+    if (options is VideoPlayerWebStreamingOptions) options.validate();
     _webOptions = options;
     if (kIsWeb && _playerId != kUninitializedPlayerId) {
       await _videoPlayerPlatform.setWebOptions(_playerId, options);

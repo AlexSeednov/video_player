@@ -6,7 +6,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:video_player/video_player.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
-import 'package:video_player_web/hls_options.dart';
+import 'package:video_player_web/streaming_options.dart';
 
 /// Public controller options must reach creation before any HLS loading,
 /// and live changes must not recreate the platform player.
@@ -15,7 +15,7 @@ void main() {
   late _Platform platform;
   late VideoPlayerPlatform previous;
   late VideoPlayerController controller;
-  const initial = VideoPlayerWebHlsOptions(
+  const initial = VideoPlayerWebStreamingOptions(
     maxForwardBufferDuration: Duration(seconds: 120),
     backBufferDuration: Duration(seconds: 30),
   );
@@ -31,6 +31,9 @@ void main() {
   });
   tearDown(() async {
     await controller.dispose();
+    // No player subscribes when creation fails. A single-subscription
+    // controller waits for its first listener before completing close().
+    if (platform.failCreation) unawaited(platform.events.stream.drain<void>());
     await platform.events.close();
     VideoPlayerPlatform.instance = previous;
   });
@@ -40,7 +43,7 @@ void main() {
     () async {
       await controller.initialize();
       expect(platform.creationOptions, same(initial));
-      const updated = VideoPlayerWebHlsOptions(
+      const updated = VideoPlayerWebStreamingOptions(
         maxForwardBufferDuration: Duration(seconds: 60),
         backBufferDuration: Duration(seconds: 15),
       );
@@ -50,8 +53,18 @@ void main() {
     },
   );
 
+  test(
+    'failed platform creation releases the controller without an ID',
+    () async {
+      platform.failCreation = true;
+      await expectLater(controller.initialize(), throwsStateError);
+      await controller.dispose().timeout(const Duration(seconds: 2));
+      expect(platform.disposedIds, isEmpty);
+    },
+  );
+
   test('a pre-initialization change is included in creation', () async {
-    const updated = VideoPlayerWebHlsOptions(
+    const updated = VideoPlayerWebStreamingOptions(
       maxForwardBufferDuration: Duration(seconds: 45),
     );
     await controller.setWebOptions(updated);
@@ -68,12 +81,19 @@ class _Platform extends VideoPlayerPlatform {
   VideoPlayerWebOptions? updatedOptions;
   int creationCount = 0;
 
+  ///
+  bool failCreation = false;
+
+  ///
+  final disposedIds = <int>[];
+
   @override
   Future<void> init() async {}
 
   @override
   Future<int> createWithOptions(VideoCreationOptions options) async {
     creationCount++;
+    if (failCreation) throw StateError('creation rejected');
     creationOptions = (options as VideoPlayerWebCreationOptions).webOptions;
     events.add(
       VideoEvent(
@@ -108,5 +128,7 @@ class _Platform extends VideoPlayerPlatform {
   Future<void> pause(int playerId) async {}
 
   @override
-  Future<void> dispose(int playerId) async {}
+  Future<void> dispose(int playerId) async {
+    disposedIds.add(playerId);
+  }
 }

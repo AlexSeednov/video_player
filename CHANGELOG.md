@@ -1,3 +1,9 @@
+## 2.11.0+9 - Forked
+
+* Exposes the active player ID for PiP and passes streaming options to the Shaka web implementation.
+* Allows disposal after a platform player fails to initialize before returning an ID.
+* Requires the matching web 2.4.0+6, Android 2.9.3+2 and AVFoundation 2.9.3+5 forks.
+
 ## 2.11.0+8 - Forked
 
 * Uses video_player_web 2.4.0+5, with paused buffer updates and configurable HLS
