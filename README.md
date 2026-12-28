@@ -45,6 +45,20 @@ entitlement](https://flutter.dev/to/macos-entitlements)
 
 The `VideoPlayerOptions.mixWithOthers` option can't be implemented in web, at least at the moment. If you use this option in web it will be silently ignored.
 
+## Changing protected sources
+
+Set `VideoSource.initialBuffer` to prepare a paused source with a shorter
+buffer until first playback. Use a positive duration up to `forwardBuffer`.
+The engine can finish an entire segment. AVPlayer treats the target as a
+preference. Omit the option for the regular buffering policy.
+
+Create a `VideoSource` with the manifest URI, `VideoDrm` and an optional
+`initialPosition`. For a downloaded package use `offlineId` instead of network
+credentials. Call `VideoPlayerController.source`, then `initialize()`.
+Use `replaceSource` only with the same output type. Call `renewDrm` for updated
+signatures after verifying the new URLs still identify the same media.
+The controller rejects a stale renewal. Use a fresh source if renewal fails.
+
 ## Streaming with Shaka Player
 
 This fork exports `VideoPlayerWebStreamingOptions` through `video_player.dart`:

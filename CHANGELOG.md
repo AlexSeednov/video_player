@@ -1,3 +1,11 @@
+## 2.11.0+13 - Forked
+
+* Use `VideoSource` and `VideoDrm` for first playback, source replacement, initial position and in-place license URL refresh.
+* Reuse the player on Android, Apple platforms and web. Wait for initialization after a source change and discard stale position updates.
+* Preserve platform error codes, including failures reported after initialization.
+* Support an optional `VideoSource.initialBuffer` target for preparation before playback.
+* Use the Android 2.9.3+7, AVFoundation 2.9.3+7 and web 2.4.0+9 forks. The Android implementation also exposes video bounds for picture-in-picture transitions.
+
 ## 2.11.0+9 - Forked
 
 * Exposes the active player ID for PiP and passes streaming options to the Shaka web implementation.

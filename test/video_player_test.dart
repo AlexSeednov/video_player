@@ -134,9 +134,28 @@ class FakeController extends ValueNotifier<VideoPlayerValue>
   }
 
   String? selectedAudioTrackId;
-  
+
   @override
-  Future<void> replace(String dataSource, DataSourceType sourceType, {String? id, Map<String, String> httpHeaders = const <String, String>{}}) {
+  bool get supportsReplacement => false;
+
+  @override
+  Future<bool> renewDrm({required Uri manifest, required VideoDrm drm}) async =>
+      false;
+
+  @override
+  Future<void> replaceSource(VideoSource source, {String? id}) async {
+    throw UnsupportedError('Fake controller does not replace sources');
+  }
+
+  @override
+  Future<void> replace(
+    String dataSource,
+    DataSourceType sourceType, {
+    String? id,
+    Map<String, String> httpHeaders = const <String, String>{},
+    VideoFormat? formatHint,
+    VideoPlayerWebOptions? webOptions,
+  }) {
     // TODO: implement replace
     throw UnimplementedError();
   }
@@ -523,6 +542,15 @@ void main() {
           await controller.initialize().catchError((Object e) => error = e);
           final platformEx = error as PlatformException;
           expect(platformEx.code, equals('VideoError'));
+          expect(controller.value.errorCode, platformEx.code);
+          expect(
+            controller.value.copyWith(volume: 0.5).errorCode,
+            platformEx.code,
+          );
+          expect(
+            controller.value.copyWith(errorDescription: null).errorCode,
+            isNull,
+          );
         },
       );
 

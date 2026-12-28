@@ -9,12 +9,14 @@ import 'dart:math' as math show max;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:video_player_android/video_player_android.dart';
 import 'package:video_player_avfoundation/video_player_avfoundation.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart'
     as platform_interface;
 import 'package:video_player_web/streaming_options.dart';
 
 import 'src/closed_caption_file.dart';
+import 'src/video_source.dart';
 
 export 'package:video_player_platform_interface/video_player_platform_interface.dart'
     show
@@ -27,6 +29,7 @@ export 'package:video_player_platform_interface/video_player_platform_interface.
         VideoViewType;
 
 export 'src/closed_caption_file.dart';
+export 'src/video_source.dart';
 export 'package:video_player_web/streaming_options.dart'
     show VideoPlayerWebStreamingOptions;
 
@@ -176,6 +179,7 @@ class VideoPlayerValue {
     this.playbackSpeed = 1.0,
     this.rotationCorrection = 0,
     this.errorDescription,
+    this.errorCode,
     this.isCompleted = false,
   });
 
@@ -184,11 +188,12 @@ class VideoPlayerValue {
     : this(duration: Duration.zero, isInitialized: false);
 
   /// Returns an instance with the given [errorDescription].
-  const VideoPlayerValue.erroneous(String errorDescription)
+  const VideoPlayerValue.erroneous(String errorDescription, {String? errorCode})
     : this(
         duration: Duration.zero,
         isInitialized: false,
         errorDescription: errorDescription,
+        errorCode: errorCode,
       );
 
   /// This constant is just to indicate that parameter is not passed to [copyWith]
@@ -242,6 +247,9 @@ class VideoPlayerValue {
   ///
   /// If [hasError] is false this is `null`.
   final String? errorDescription;
+
+  /// The platform error code, when supplied. Cleared with the error description.
+  final String? errorCode;
 
   /// True if video has finished playing to end.
   ///
@@ -317,6 +325,9 @@ class VideoPlayerValue {
       errorDescription: errorDescription != _defaultErrorDescription
           ? errorDescription
           : this.errorDescription,
+      errorCode: errorDescription == _defaultErrorDescription
+          ? errorCode
+          : null,
       isCompleted: isCompleted ?? this.isCompleted,
     );
   }
@@ -358,6 +369,7 @@ class VideoPlayerValue {
           volume == other.volume &&
           playbackSpeed == other.playbackSpeed &&
           errorDescription == other.errorDescription &&
+          errorCode == other.errorCode &&
           size == other.size &&
           rotationCorrection == other.rotationCorrection &&
           isInitialized == other.isInitialized &&
@@ -377,6 +389,7 @@ class VideoPlayerValue {
     volume,
     playbackSpeed,
     errorDescription,
+    errorCode,
     size,
     rotationCorrection,
     isInitialized,
@@ -394,7 +407,8 @@ class VideoPlayerValue {
 /// To reclaim the resources used by the player call [dispose].
 ///
 /// After [dispose] all further calls are ignored.
-class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
+class VideoPlayerController extends ValueNotifier<VideoPlayerValue>
+    implements AndroidSurfacePlayer {
   /// Constructs a [VideoPlayerController] playing a video from an asset.
   ///
   /// The name of the asset is given by the [dataSource] argument and must not be
@@ -466,6 +480,30 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
        dataSourceType = platform_interface.DataSourceType.network,
        package = null,
        super(VideoPlayerValue(duration: Duration.zero, id: id));
+
+  /// Prepare the first request with the same configuration used on replacement.
+  VideoPlayerController.source(
+    VideoSource source, {
+    String? id,
+    int? previousPlayerId,
+    bool allowBackgroundPlayback = false,
+  }) : _source = source,
+       dataSource = source.uri.toString(),
+       dataSourceType = source.type,
+       formatHint = source.format,
+       httpHeaders = const <String, String>{},
+       package = null,
+       viewType = source.protected
+           ? platform_interface.VideoViewType.platformView
+           : platform_interface.VideoViewType.textureView,
+       videoPlayerOptions = platform_interface.VideoPlayerOptions(
+         allowBackgroundPlayback: allowBackgroundPlayback,
+         webOptions: kIsWeb ? source.webOptions(previousPlayerId) : null,
+       ),
+       super(VideoPlayerValue(duration: Duration.zero, id: id));
+
+  VideoSource? _source;
+  Uri? _renewedManifest;
 
   /// Constructs a [VideoPlayerController] playing a video from a file.
   ///
@@ -545,8 +583,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   /// An earlier native seek may finish after a newer one has already completed.
   int _seekGeneration = 0;
   bool _isDisposed = false;
-  bool _isReplacing = false;
-  String? _pendingContentId;
+  Completer<void>? _replacement;
   Completer<void>? _creatingCompleter;
   StreamSubscription<dynamic>? _eventSubscription;
   _VideoAppLifeCycleObserver? _lifeCycleObserver;
@@ -557,6 +594,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   int _playerId = kUninitializedPlayerId;
 
   /// Native or browser handle for platform integrations such as PiP.
+  @override
   int get playerId => _playerId;
 
   /// Attempts to open the given [dataSource] and load metadata about the video.
@@ -570,32 +608,35 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     _creatingCompleter = Completer<void>();
 
     final platform_interface.DataSource dataSourceDescription;
-    switch (dataSourceType) {
-      case platform_interface.DataSourceType.asset:
-        dataSourceDescription = platform_interface.DataSource(
-          sourceType: platform_interface.DataSourceType.asset,
-          asset: dataSource,
-          package: package,
-        );
-      case platform_interface.DataSourceType.network:
-        dataSourceDescription = platform_interface.DataSource(
-          sourceType: platform_interface.DataSourceType.network,
-          uri: dataSource,
-          formatHint: formatHint,
-          httpHeaders: httpHeaders,
-        );
-      case platform_interface.DataSourceType.file:
-        dataSourceDescription = platform_interface.DataSource(
-          sourceType: platform_interface.DataSourceType.file,
-          uri: dataSource,
-          httpHeaders: httpHeaders,
-        );
-      case platform_interface.DataSourceType.contentUri:
-        dataSourceDescription = platform_interface.DataSource(
-          sourceType: platform_interface.DataSourceType.contentUri,
-          uri: dataSource,
-        );
-    }
+    if (_source case final source?) {
+      dataSourceDescription = source.platformSource(_videoPlayerPlatform);
+    } else
+      switch (dataSourceType) {
+        case platform_interface.DataSourceType.asset:
+          dataSourceDescription = platform_interface.DataSource(
+            sourceType: platform_interface.DataSourceType.asset,
+            asset: dataSource,
+            package: package,
+          );
+        case platform_interface.DataSourceType.network:
+          dataSourceDescription = platform_interface.DataSource(
+            sourceType: platform_interface.DataSourceType.network,
+            uri: dataSource,
+            formatHint: formatHint,
+            httpHeaders: httpHeaders,
+          );
+        case platform_interface.DataSourceType.file:
+          dataSourceDescription = platform_interface.DataSource(
+            sourceType: platform_interface.DataSourceType.file,
+            uri: dataSource,
+            httpHeaders: httpHeaders,
+          );
+        case platform_interface.DataSourceType.contentUri:
+          dataSourceDescription = platform_interface.DataSource(
+            sourceType: platform_interface.DataSourceType.contentUri,
+            uri: dataSource,
+          );
+      }
 
     final initialWebOptions = _webOptions ?? videoPlayerOptions?.webOptions;
     final platform_interface.VideoCreationOptions creationOptions = kIsWeb
@@ -645,12 +686,9 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
             errorDescription: null,
             isCompleted: false,
           );
-          if (_isReplacing) {
-            _isReplacing = false;
-            if (_pendingContentId != null) {
-              value = value.copyWith(id: _pendingContentId);
-              _pendingContentId = null;
-            }
+          final replacement = _replacement;
+          if (replacement != null) {
+            if (!replacement.isCompleted) replacement.complete();
             break;
           }
           assert(
@@ -697,8 +735,11 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
                 if (_isDisposed) {
                   return;
                 }
+                final int generation = _seekGeneration;
                 final Duration? newPosition = await position;
-                if (newPosition == null) {
+                if (newPosition == null ||
+                    _isDisposed ||
+                    generation != _seekGeneration) {
                   return;
                 }
                 _updatePosition(newPosition);
@@ -710,8 +751,11 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
             // Query the actual position from the platform to sync Dart state
             // after external playback changes (e.g. iOS PiP). The native side
             // handles rendering the correct frame via AVPlayerItemTimeJumpedNotification.
+            final int generation = _seekGeneration;
             position.then((Duration? currentPosition) {
-              if (currentPosition != null) {
+              if (!_isDisposed &&
+                  generation == _seekGeneration &&
+                  currentPosition != null) {
                 _updatePosition(currentPosition);
               }
             });
@@ -727,17 +771,25 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
 
     void errorListener(Object obj) {
       final e = obj as PlatformException;
-      value = VideoPlayerValue.erroneous(e.message!);
+      value = VideoPlayerValue.erroneous(
+        e.message ?? e.code,
+        errorCode: e.code,
+      );
       _timer?.cancel();
       if (!initializingCompleter.isCompleted) {
         initializingCompleter.completeError(obj);
+      }
+      final replacement = _replacement;
+      if (replacement != null && !replacement.isCompleted) {
+        replacement.completeError(obj);
       }
     }
 
     _eventSubscription = _videoPlayerPlatform
         .videoEventsFor(_playerId)
         .listen(eventListener, onError: errorListener);
-    return initializingCompleter.future;
+    await initializingCompleter.future;
+    await _applyInitialPosition(_source);
   }
 
   @override
@@ -750,6 +802,12 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
       await _creatingCompleter!.future;
       if (!_isDisposed) {
         _isDisposed = true;
+        final replacement = _replacement;
+        if (replacement != null && !replacement.isCompleted) {
+          replacement.completeError(
+            StateError('Player disposed during source change'),
+          );
+        }
         _timer?.cancel();
         await _eventSubscription?.cancel();
         if (_playerId != kUninitializedPlayerId) {
@@ -811,8 +869,11 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
         if (_isDisposed) {
           return;
         }
+        final int generation = _seekGeneration;
         final Duration? newPosition = await position;
-        if (newPosition == null) {
+        if (newPosition == null ||
+            _isDisposed ||
+            generation != _seekGeneration) {
           return;
         }
         _updatePosition(newPosition);
@@ -1075,35 +1136,152 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     return _videoPlayerPlatform.isAudioTrackSupportAvailable();
   }
 
-  // TODO(Alex): добавить методы типа replaceNetwork / replaceFile и т.д.
-  /// Replaces the current video content with a new one specified by [dataSource],
-  /// without disposing and recreating the player.
-  ///
-  /// This is only supported on iOS. On all other platforms, an
-  /// [UnimplementedError] will be thrown.
+  Future<void> _applyInitialPosition(VideoSource? source) async {
+    if (source == null || _isDisposed) return;
+    final start = source.initialPosition;
+    if (_videoPlayerPlatform is AndroidVideoPlayer ||
+        (kIsWeb && source.drm != null)) {
+      _updatePosition(start > value.duration ? value.duration : start);
+    } else if (start > Duration.zero) {
+      await seekTo(start);
+    }
+  }
+
+  /// Update only the active stream, preserving the decoder and buffered data.
+  Future<bool> renewDrm({required Uri manifest, required VideoDrm drm}) async {
+    final current = _source;
+    if (_isDisposedOrNotInitialized ||
+        current == null ||
+        current.drm == null ||
+        value.hasError ||
+        _replacement != null ||
+        (current.drm!.certificate == null) != (drm.certificate == null))
+      return false;
+    final expected = (_renewedManifest ?? current.uri).toString();
+    final url = manifest.toString();
+    final platform = _videoPlayerPlatform;
+    final updated = switch (platform) {
+      AndroidVideoPlayer() => await platform.renewWidevine(
+        _playerId,
+        expected,
+        url,
+        drm.license.toString(),
+      ),
+      AVFoundationVideoPlayer() => await platform.renewFairPlay(
+        _playerId,
+        expected,
+        url,
+        drm.certificate!.toString(),
+        drm.license.toString(),
+      ),
+      final WebDrmSession web => web.renewDrm(
+        _playerId,
+        expected,
+        url,
+        drm.web,
+      ),
+      _ => false,
+    };
+    if (!updated || _isDisposedOrNotInitialized || !identical(current, _source))
+      return false;
+    _renewedManifest = manifest;
+    return true;
+  }
+
+  /// Replace the current media without replacing the video output.
+  Future<void> replaceSource(VideoSource source, {String? id}) async {
+    if (source.protected !=
+        (viewType == platform_interface.VideoViewType.platformView)) {
+      throw StateError('Incompatible video output');
+    }
+    await _replace(
+      source.uri.toString(),
+      source.type,
+      id: id,
+      webOptions: kIsWeb ? source.webOptions(null) : null,
+      next: source,
+    );
+  }
+
+  /// Whether the registered backend can switch sources on the same output.
+  bool get supportsReplacement =>
+      _videoPlayerPlatform is AndroidVideoPlayer ||
+      _videoPlayerPlatform is AVFoundationVideoPlayer ||
+      _videoPlayerPlatform is WebSourceReplacement;
+
+  /// Replace the media without changing the player ID. The returned future
+  /// completes when this controller has received the new initialization event.
   Future<void> replace(
     String dataSource,
     platform_interface.DataSourceType sourceType, {
     String? id,
     Map<String, String> httpHeaders = const <String, String>{},
+    platform_interface.VideoFormat? formatHint,
+    platform_interface.VideoPlayerWebOptions? webOptions,
+  }) => _replace(
+    dataSource,
+    sourceType,
+    id: id,
+    httpHeaders: httpHeaders,
+    formatHint: formatHint,
+    webOptions: webOptions,
+  );
+
+  Future<void> _replace(
+    String dataSource,
+    platform_interface.DataSourceType sourceType, {
+    String? id,
+    Map<String, String> httpHeaders = const <String, String>{},
+    platform_interface.VideoFormat? formatHint,
+    platform_interface.VideoPlayerWebOptions? webOptions,
+    VideoSource? next,
   }) async {
-    if (_isDisposedOrNotInitialized) {
-      return;
-    }
-    final platform_interface.VideoPlayerPlatform platform =
-        _videoPlayerPlatform;
-    if (platform is AVFoundationVideoPlayer) {
-      _seekGeneration++;
-      final platformDataSource = platform_interface.DataSource(
-        sourceType: sourceType,
-        uri: dataSource,
-        httpHeaders: httpHeaders,
-      );
-      _isReplacing = true;
-      _pendingContentId = id;
-      await platform.replace(_playerId, platformDataSource);
-    } else {
-      throw UnimplementedError('replace() is only supported on iOS for now.');
+    if (_replacement != null) throw StateError('Source change in progress');
+    if (_isDisposedOrNotInitialized) return;
+    if (!supportsReplacement)
+      throw UnimplementedError('Unsupported source replacement');
+    final platform = _videoPlayerPlatform;
+    final source =
+        next?.platformSource(platform) ??
+        platform_interface.DataSource(
+          sourceType: sourceType,
+          uri: dataSource,
+          httpHeaders: httpHeaders,
+          formatHint: formatHint,
+        );
+    _seekGeneration++;
+    _timer?.cancel();
+    final ready = _replacement = Completer<void>();
+    value = value.copyWith(
+      id: id,
+      position: Duration.zero,
+      duration: Duration.zero,
+      buffered: const <platform_interface.DurationRange>[],
+      isInitialized: false,
+      isCompleted: false,
+      isPlaying: false,
+      isBuffering: false,
+      errorDescription: null,
+    );
+    try {
+      await Future.wait<void>([
+        ready.future,
+        switch (platform) {
+          AVFoundationVideoPlayer() => platform.replace(_playerId, source),
+          AndroidVideoPlayer() => platform.replace(_playerId, source),
+          final WebSourceReplacement web => web.replaceWebSource(
+            _playerId,
+            dataSource,
+            webOptions,
+          ),
+          _ => throw UnsupportedError('Unsupported player'),
+        },
+      ], eagerError: true);
+      _source = next;
+      _renewedManifest = null;
+      await _applyInitialPosition(next);
+    } finally {
+      _replacement = null;
     }
   }
 
